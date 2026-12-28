@@ -8,15 +8,16 @@ android {
     defaultConfig {
         minSdk = 31
         targetSdk = 36
-        versionCode = 23
-        versionName = "0.5.11"
+        versionCode = 24
+        versionName = "0.5.12"
     }
     // One code base, two builds:
     //   fdroid = Shizuku only, every feature free, accessibility volume keys (F-Droid / GitHub releases), applicationId app.splitaudio
     //   play   = Shizuku if granted, otherwise the built-in ADB client (no Shizuku needed); Pro features need a purchase or the trial; no accessibility service
     flavorDimensions += "dist"
     productFlavors {
-        create("fdroid") { dimension = "dist"; applicationId = "app.splitaudio" }
+        // -PsideId=<id>: a test build of the free flavor under its own application id, so it installs next to another build that uses app.splitaudio (test only, never released)
+        create("fdroid") { dimension = "dist"; applicationId = (project.findProperty("sideId") as String?) ?: "app.splitaudio" }
         create("play") { dimension = "dist"; applicationId = "app.splitaudio.play" }
     }
     // Release builds are UNSIGNED on purpose: this file has no signing configuration and the build never reads a key file.

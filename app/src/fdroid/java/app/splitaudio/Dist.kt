@@ -30,8 +30,16 @@ object Dist {
     val fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
 
     /** 主畫面的「一次性設定」區塊；fdroid 版沒有，用主畫面內建的 Shizuku 那一列 */
-    @Suppress("UNUSED_PARAMETER")
-    fun setupSection(a: MainActivity, parent: LinearLayout): SetupSection? = null
+    /** 只往 parent 加一顆「功能清單與回報」按鈕（固定 tag 判重），仍回傳 null（回非 null 會讓 Shizuku 授權列消失） */
+    fun setupSection(a: MainActivity, parent: LinearLayout): SetupSection? {
+        val tags = (0 until parent.childCount).map { parent.getChildAt(it).tag }
+        if (Features.entryNeeded(tags)) {
+            parent.addView(a.btn(a.getString(R.string.ft_open), MainActivity.C_PURPLE) {
+                a.startActivity(android.content.Intent(a, FeaturesActivity::class.java))
+            }.apply { tag = Features.BTN_TAG })
+        }
+        return null
+    }
 
     @Suppress("UNUSED_PARAMETER")
     fun onServiceCreate(s: MonitorService) {}

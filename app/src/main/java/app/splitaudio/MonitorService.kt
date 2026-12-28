@@ -6,14 +6,18 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
+import android.content.BroadcastReceiver
 import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
+import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 
 /** 常駐（前景通知）：聽「播放變化」「輸出裝置變化」→ 藍牙連著＋有音樂在播＋路由沒在跑 → 經 [Backends]（Shizuku 或 Play 版內建 ADB）啟動 AppRoute。
  *  沒有定時輪詢；只有藍牙連著時每 60 秒補查一次（防回呼漏掉）。啟動失敗 30 秒內不重試。
@@ -39,8 +43,39 @@ class MonitorService : Service() {
         override fun onPlaybackConfigChanged(c: MutableList<AudioPlaybackConfiguration>?) { rearm(playRun, 1200) }
     }
     private val deviceCb = object : AudioDeviceCallback() {
-        override fun onAudioDevicesAdded(a: Array<out AudioDeviceInfo>?) { rearm(btRun, 2500) }
-        override fun onAudioDevicesRemoved(r: Array<out AudioDeviceInfo>?) { rearm(btRun, 2500) }
+        override fun onAudioDevicesAdded(a: Array<out AudioDeviceInfo>?) { devAppeared(a); rearm(btRun, 2500) }
+        override fun onAudioDevicesRemoved(r: Array<out AudioDeviceInfo>?) { devGone(); rearm(btRun, 2500) }
+    }
+
+    // Per-device volume (DevVol): the connected Bluetooth output's key, when it appeared, and the system volume broadcast that saves changes.
+    private var devKey: String? = null
+    private var devSince = 0L
+    private var volRcv: BroadcastReceiver? = null
+    private val devVolRun = Runnable { applyDevVol() }
+
+    private fun isBt(d: AudioDeviceInfo) = d.isSink &&
+        (d.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || d.type == AudioDeviceInfo.TYPE_BLE_HEADSET || d.type == AudioDeviceInfo.TYPE_BLE_SPEAKER)
+    private fun keyOf(d: AudioDeviceInfo): String? { val n = d.productName?.toString()?.trim().orEmpty(); return if (n.isEmpty()) null else DevVol.key(n, d.type) }
+
+    private fun devAppeared(a: Array<out AudioDeviceInfo>?) {
+        val k = a?.firstOrNull { isBt(it) }?.let { keyOf(it) } ?: return
+        devKey = k; devSince = SystemClock.uptimeMillis()
+        if (DevVol.enabled(this) && DevVol.saved(this, k) != null) rearm(devVolRun, 800)
+    }
+    private fun devGone() {
+        val now = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { isBt(it) }?.let { keyOf(it) }
+        if (now != devKey) { h.removeCallbacks(devVolRun); devKey = now }
+    }
+    private fun applyDevVol() {
+        val k = devKey ?: return
+        val t = DevVol.target(DevVol.saved(this, k), am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)) ?: return
+        try { if (am.getStreamVolume(AudioManager.STREAM_MUSIC) != t) am.setStreamVolume(AudioManager.STREAM_MUSIC, t, 0) } catch (_: Throwable) {}
+    }
+    private fun onSysVolume(i: Intent?) {
+        if (i?.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1) != AudioManager.STREAM_MUSIC) return
+        val k = devKey ?: return
+        if (!DevVol.enabled(this) || SystemClock.uptimeMillis() - devSince < 1500) return
+        DevVol.save(this, k, am.getStreamVolume(AudioManager.STREAM_MUSIC))
     }
 
     /** 重新計時：同一個 Runnable 在等的話先取消，所以事件連發只會跑最後一次 */
@@ -56,9 +91,21 @@ class MonitorService : Service() {
         // Android 12+ can recreate the service while the app is in the background and then refuse startForeground
         //   (ForegroundServiceStartNotAllowedException, seen on an Infinix X6882, #74). Leave quietly instead of crashing:
         //   the next allowed start (opening the app, boot, the volume-key service) brings the monitor back.
-        if (!goForeground()) { stopSelf(); return }
+        if (goForeground()) initOnce()   // refused: onStartCommand retries once, then leaves with stopSelf(startId)
+    }
+
+    /** Everything that needs the service to be in the foreground; the flag keeps a second call from registering twice. */
+    private fun initOnce() {
+        if (up) return
         am.registerAudioPlaybackCallback(playbackCb, h)
         am.registerAudioDeviceCallback(deviceCb, h)
+        devKey = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { isBt(it) }?.let { keyOf(it) }   // already connected: track only, don't touch the volume
+        devSince = SystemClock.uptimeMillis() - 1500
+        volRcv = object : BroadcastReceiver() { override fun onReceive(c: Context?, i: Intent?) { onSysVolume(i) } }
+        try {
+            val f = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(volRcv, f, Context.RECEIVER_EXPORTED) else registerReceiver(volRcv, f)
+        } catch (_: Throwable) { volRcv = null }
         binderHandle = ShizukuBackend.addBinderListener { rearm(shizukuRun, 0) }
         Dist.onServiceCreate(this)
         rearm(tickRun, 60_000)
@@ -69,13 +116,14 @@ class MonitorService : Service() {
      *  an instance that is alive but no longer in the foreground would be closed by the system a few seconds later
      *  (ForegroundServiceDidNotStartInTimeException, seen on an OPPO PLG110 with Android 17, #98). */
     private fun goForeground(): Boolean = try { startForeground(1, notif(), Dist.fgsType); true }
-        catch (e: Exception) { AppLog.add("monitor: foreground start refused (${e.javaClass.simpleName}), waiting for the next start"); false }
+        catch (e: Throwable) { AppLog.add("monitor: foreground start refused (${e.javaClass.simpleName}), waiting for the next start"); false }
 
     override fun onDestroy() {
         h.removeCallbacksAndMessages(null)
         if (::am.isInitialized) {
             try { am.unregisterAudioPlaybackCallback(playbackCb) } catch (_: Throwable) {}
             try { am.unregisterAudioDeviceCallback(deviceCb) } catch (_: Throwable) {}
+            volRcv?.let { try { unregisterReceiver(it) } catch (_: Throwable) {} }; volRcv = null
         }
         ShizukuBackend.removeBinderListener(binderHandle); binderHandle = null
         Dist.onServiceDestroy(this)
@@ -83,8 +131,10 @@ class MonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!up) return START_STICKY   // onCreate was refused the foreground and stopSelf() is on its way
-        goForeground()                 // answers this start; when already in the foreground it only refreshes the notification
+        if (!up) {   // onCreate was refused the foreground: answer this start now; still refused = leave quietly, the next allowed ensure() brings the monitor back
+            if (!goForeground()) { stopSelf(startId); return START_NOT_STICKY }
+            initOnce()
+        } else goForeground()          // answers this start; when already in the foreground it only refreshes the notification
         rearm(startRun, 0); return START_STICKY
     }
 
@@ -137,6 +187,7 @@ class MonitorService : Service() {
     /** Route.start was just run ([r] = its result): split is on -> fine; the router answers but the rule is not on yet -> it is only waiting
      *  for the music app (0.5.4: not a failure, #12); no router to talk to -> a failure (route command error / nothing started) goes to [Health] */
     private fun afterStart(r: String) {
+        if (Route.isOther(r)) { setState(getString(R.string.s_other)); return }   // 另一版在分流：讓路，不算失敗
         val st = Route.ask(this, "state")
         if (st == "on") { Health.noteOn(applicationContext); noteSplit(); setState(getString(R.string.s_split)); return }
         val alive = Route.isAlive(st)
@@ -192,7 +243,7 @@ class MonitorService : Service() {
     }
 
     companion object {
-        fun ensure(c: Context) { try { c.startForegroundService(Intent(c, MonitorService::class.java)) } catch (_: Exception) {} }
+        fun ensure(c: Context) { try { c.startForegroundService(Intent(c, MonitorService::class.java)) } catch (_: Throwable) {} }
         /** 後端剛接回／配對完成：叫監看服務立刻重新檢查（有聲音該分流就起路由） */
         fun kick(c: Context) { ensure(c) }
     }

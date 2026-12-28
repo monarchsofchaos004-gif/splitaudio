@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_open">Feature list &amp; report</string>
+    <string name="ft_title">Features</string>
+    <string name="ft_intro">Every feature of the free version. After you try one, tap “Works” or “Problem”: a tiny report goes to the project so it can be fixed. Simple mode: the music apps you ticked play on Bluetooth, all other apps on the phone speaker. Custom mode: apps not added to the routing list (output left at “Default”) are not touched and follow the system. The two starred items are the highlights of the free version; every other feature stays available. Tested on a Xiaomi 15 only so far, so please report each feature on your phone.</string>
+    <string name="ft_privacy">Sends: the feature you tapped and “Works” or “Problem”, app version, phone brand and model, OS version (including the ROM build), and this app\'s own state (routing running or not, rule on/off, mode, number of target apps, “keep split after pause” on/off, call/audio mode). No audio, contacts, accounts, Bluetooth device names or other app names.</string>
+    <string name="ft_flagship">Free version highlight</string>
+    <string name="ft_hold_switch">Keep routing after pause</string>
+    <string name="ft_hold_switch_d">Applies by restarting the split (a moment of silence).</string>
+    <string name="ft_works">Works</string>
+    <string name="ft_problem">Problem</string>
+    <string name="ft_sent">Delivered, thank you!</string>
+    <string name="ft_queued">Saved on this phone, not sent yet. It will try again the next time you open this page (kept for up to 3 days).</string>
+    <string name="ft_throttled">Too many reports in a short time. This one was not sent; please try again later.</string>
+    <string name="ft_failed">Not sent and not saved.</string>
+
+    <string name="ft_route_simple">Simple mode</string>
+    <string name="ft_route_simple_d">Your music apps → Bluetooth, every other app → phone speaker.</string>
+    <string name="ft_route_custom">Custom mode</string>
+    <string name="ft_route_custom_d">You choose the output for each app.</string>
+    <string name="ft_hold_pause">Keep routing after pause</string>
+    <string name="ft_hold_pause_d">Keeps the split while music is paused (only with an external output connected, up to 2 hours), so other apps don\'t jump to Bluetooth.</string>
+    <string name="ft_app_volume">Volume for each app</string>
+    <string name="ft_app_volume_d">Give an app its own volume or mute it.</string>
+    <string name="ft_dev_volume">Output device volume</string>
+    <string name="ft_dev_volume_d">Set the volume of the speaker and Bluetooth separately.</string>
+    <string name="ft_vol_key">Volume keys</string>
+    <string name="ft_vol_key_d">Volume keys control the phone speaker (accessibility service).</string>
+    <string name="ft_mic_keep">Mic doesn\'t pause the music</string>
+    <string name="ft_mic_keep_d">Voice typing or an assistant does not stop the music for long.</string>
+    <string name="ft_multi_focus">Videos don\'t pause the music</string>
+    <string name="ft_multi_focus_d">Lets two apps play at the same time.</string>
+    <string name="ft_feat_report">Feature list &amp; per-feature report</string>
+    <string name="ft_feat_report_d">This page: one tap tells the project which feature works and which does not.</string>
+    <string name="ft_loop">All reports are aggregated into public compatibility statistics (only the report count, number of phone models and share that work, no individual reports). New statistics will show here when available.</string>
+    <string name="ft_health">Reports: %1$d · Phone models: %2$d · Working: %3$d%%</string>
+</resources>

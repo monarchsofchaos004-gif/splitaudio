@@ -36,6 +36,8 @@ class MainActivity : Activity() {
     private lateinit var tvLive: TextView
     private lateinit var tvLiveSub: TextView
     private lateinit var tvLast: TextView
+    private lateinit var tvHint: TextView   // [Hint.pick] 的一句話提示（為什麼沒分流、下一步）
+    private lateinit var btnTake: Button
     private lateinit var tvBackend: TextView
     private lateinit var cusCard: LinearLayout
     private lateinit var shzChip: TextView
@@ -70,6 +72,14 @@ class MainActivity : Activity() {
     private var mfBusy = false
     @Volatile private var mk: String? = null   // 按麥克風時不暫停音樂："on"／"off"／null（讀不到，當成預設的開）
     private var mkBusy = false
+    private lateinit var dvSw: Switch
+    private lateinit var tvDv: TextView
+    private lateinit var dvClear: Button
+    private fun refreshDv() {
+        val n = DevVol.all(this).size
+        tvDv.text = getString(R.string.dv_desc) + "  " + getString(R.string.dv_count, n)
+        dvClear.visibility = if (n > 0) View.VISIBLE else View.GONE
+    }
     private val ui = Handler(Looper.getMainLooper())
     private var ticking = false
     private val tickRun = object : Runnable {
@@ -134,11 +144,22 @@ class MainActivity : Activity() {
         liveCard.addView(tvLive); liveCard.addView(tvLiveSub)
         liveCard.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(btn("▶ " + getString(R.string.btn_start), Color.WHITE, 1f, C_GREEN) { Thread { Route.start(this@MainActivity) }.start() })
+            addView(btn("▶ " + getString(R.string.btn_start), Color.WHITE, 1f, C_GREEN) {
+                // 先在背景跑完 start，才刷新畫面；路由已在跑（already）＝用戶明確再按一次：請它立刻重試註冊（背景路徑不送，見 Route.userRetry）
+                Thread {
+                    try { if (Route.start(this@MainActivity) == "already") Route.userRetry(this@MainActivity) } catch (_: Throwable) {}
+                    refreshSoon()
+                }.start()
+            })
             addView(btn("■ " + getString(R.string.btn_stop), Color.WHITE, 1f, C_RED) { Thread { Route.stop(this@MainActivity) }.start() })
         })
+        // 另一版（同機的 Pro／免費版）正在分流時才出現：一鍵改用這一版
+        btnTake = btn("⇄ " + getString(R.string.btn_takeover), Color.WHITE, 0f, C_BLUE) { Thread { Route.takeover(this@MainActivity); refreshSoon() }.start() }.apply { visibility = View.GONE }
+        liveCard.addView(btnTake)
         tvLast = text("", 11f, Color.argb(220, 255, 255, 255)).apply { setPadding(dp(4), dp(2), 0, 0) }
         liveCard.addView(tvLast)
+        tvHint = text("", 12f, Color.WHITE, true).apply { setPadding(dp(4), dp(4), 0, 0); visibility = View.GONE }
+        liveCard.addView(tvHint)
         tvBackend = text("", 11f, Color.argb(220, 255, 255, 255)).apply { setPadding(dp(4), dp(2), 0, 0); visibility = if (setup != null) View.VISIBLE else View.GONE }
         liveCard.addView(tvBackend)
         root.addView(liveCard)
@@ -158,7 +179,7 @@ class MainActivity : Activity() {
             val req = card(Color.WHITE)
             req.addView(section(getString(R.string.sec_required), C_TEAL))
             if (setup == null) {
-                shzChip = chip(); shzBtn = btn(getString(R.string.btn_grant), C_ORANGE) { ShizukuBackend.request() }
+                shzChip = chip(); shzBtn = btn(getString(R.string.btn_grant), C_ORANGE) { if (ShizukuBackend.alive()) ShizukuBackend.request() else openShizuku() }
                 req.addView(row("🔑", getString(R.string.row_shizuku), getString(R.string.row_shizuku_d), shzChip, shzBtn))
             }
             if (setup == null && Dist.hasVolKey) req.addView(divider())
@@ -209,6 +230,19 @@ class MainActivity : Activity() {
         cusCard.addView(mkSw)
         tvMk = text("", 13f, C_TEXT_2).apply { setPadding(0, 0, 0, dp(4)) }
         cusCard.addView(tvMk)
+        // 每台藍牙裝置記住音量：連上時恢復上次調的音量（見 DevVol／MonitorService）
+        dvSw = Switch(this).apply {
+            text = "🔊 " + getString(R.string.dv_title); textSize = 15f; setTextColor(C_TEXT); setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(10), 0, dp(2))
+            isChecked = DevVol.enabled(this@MainActivity)
+            setOnCheckedChangeListener { _, on -> DevVol.setEnabled(this@MainActivity, on) }
+        }
+        cusCard.addView(dvSw)
+        tvDv = text("", 13f, C_TEXT_2).apply { setPadding(0, 0, 0, dp(4)) }
+        cusCard.addView(tvDv)
+        dvClear = btn(getString(R.string.dv_clear), C_PINK) { DevVol.clear(this@MainActivity); refreshDv() }
+        cusCard.addView(dvClear)
+        refreshDv()
         root.addView(cusCard)
 
         // 回報與意見（唯一一張回報卡）：標題問「在你的 <機型> 能用嗎？」；「能用！」「回報問題」開預填好的 GitHub 表單（只要按送出），
@@ -391,12 +425,23 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    /** Shizuku 還沒啟動時「授權」鈕改成開啟 Shizuku App（不開外部網址）；沒裝就顯示文字說明 */
+    private fun openShizuku() {
+        try {
+            val i = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+            if (i != null) startActivity(i) else android.widget.Toast.makeText(this, R.string.shz_not_installed, android.widget.Toast.LENGTH_LONG).show()
+        } catch (_: Throwable) { android.widget.Toast.makeText(this, R.string.shz_not_installed, android.widget.Toast.LENGTH_LONG).show() }
+    }
+
     internal fun refreshSoon() {
         Thread {
             Thread.sleep(600)
             val acc = Dist.hasVolKey && (Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: "").contains("$packageName/")
-            val s = Route.ask(this, "state")
+            val st = Route.query(this, "state"); val s = st.reply
+            val denied = st.error == Route.DENIED   // 有路由在跑但不是本版起的
             val be = Backends.current()
+            val otherWho = if (s == null && be != null && be.alive()) Route.chosenOther(this, needInstalled = !denied) else null
+            val other = denied || otherWho != null   // 分流歸另一版（正在跑，或待命中）
             val shzAlive = ShizukuBackend.alive(); val shzGranted = ShizukuBackend.granted()
             val conn = if (be == null) getString(R.string.v_none) else be.name + " " + getString(if (be.alive()) R.string.v_connected else R.string.v_disconnected)
             val up = be != null && be.alive()   // 連著才去問（內建 ADB 已配對但斷線時，不要每次重新整理都去試著連線）
@@ -408,6 +453,11 @@ class MainActivity : Activity() {
             val custom = Outputs.customFlag(this); val nApps = Outputs.all(this).size
             val proLeft = if (Dist.proAlways || Pro.licensed(this)) -1 else Pro.trialDaysLeft(this)
             val upd = setup?.poll()
+            val reg = if (s != null) Route.ask(this, "reg") else null
+            val btNow = (getSystemService(AUDIO_SERVICE) as android.media.AudioManager).getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).any {
+                it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it.type == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET || it.type == android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER }
+            val hint = Hint.pick(setup != null && be == null, setup == null, shzAlive, shzGranted, be != null && be.alive(), Route.lastStart, reg,
+                custom, Outputs.all(this).values.any { it == "bt" }, btNow)
             runOnUiThread {
                 upd?.invoke()
                 renderTop()
@@ -419,17 +469,22 @@ class MainActivity : Activity() {
                 val (live, color) = when (s) {
                     "on" -> Pair("🟢 " + getString(R.string.live_on), C_GREEN)
                     "off" -> Pair("🔵 " + getString(R.string.live_wait), C_BLUE)
-                    else -> Pair("⚪ " + getString(R.string.live_none), C_GREY)
+                    else -> if (other) Pair("🟠 " + getString(when (otherWho) { "play" -> R.string.live_other_play; "fdroid" -> R.string.live_other_free; "pro" -> R.string.live_other_pro; else -> R.string.live_other }), C_GREY)
+                            else Pair("⚪ " + getString(R.string.live_none), C_GREY)
                 }
+                btnTake.visibility = if (other) View.VISIBLE else View.GONE
                 tvLive.text = live
                 (liveCard.background as GradientDrawable).setColor(color)
-                tvLiveSub.text = if (custom && nApps > 0) getString(R.string.st_mode_custom, nApps) else getString(R.string.st_mode_simple)
+                tvLiveSub.text = if (other) getString(R.string.st_other_hint) else if (s != null) getString(R.string.st_this_ver, getString(when (Dist.flavor) { "play" -> R.string.ver_play; "pro" -> R.string.ver_pro; else -> R.string.ver_free })) + " · " + (if (custom && nApps > 0) getString(R.string.st_mode_custom, nApps) else getString(R.string.st_mode_simple)) else if (custom && nApps > 0) getString(R.string.st_mode_custom, nApps) else getString(R.string.st_mode_simple)
                 tvLast.text = getString(R.string.st_last, Route.lastStart)
+                tvHint.visibility = if (hint == Hint.Kind.NONE) View.GONE else View.VISIBLE
+                if (hint != Hint.Kind.NONE) tvHint.setText(Hint.textRes(hint))
                 tvBackend.text = getString(R.string.st_conn, conn)
 
                 if (setup == null) {
                     setChip(shzChip, if (shzGranted) 1 else 0, getString(if (!shzAlive) R.string.v_not_running else if (shzGranted) R.string.v_granted else R.string.v_not_granted))
                     shzBtn.visibility = if (shzGranted) View.GONE else View.VISIBLE
+                    shzBtn.setText(if (!shzAlive) R.string.btn_open_shizuku else R.string.btn_grant)
                 }
                 if (Dist.hasVolKey) {
                     if (Build.VERSION.SDK_INT < 33) {   // 音量鍵要讀系統的 VolumeInfo（Android 13 起才有）
@@ -451,6 +506,7 @@ class MainActivity : Activity() {
                 mfBusy = true; mfSw.isChecked = mf == "on"; mfSw.isEnabled = up; mfBusy = false
                 mfCard.visibility = if (ready && up && Mf.needsAsk(mfNow, mf)) View.VISIBLE else View.GONE
                 tvMf.text = when (mf) { "on" -> getString(R.string.mf_desc); "off" -> getString(R.string.mf_off_auto); "off_user" -> getString(R.string.mf_off_user); else -> getString(R.string.mf_desc) }
+                refreshDv()
                 mkBusy = true; mkSw.isChecked = mk != "off"; mkSw.isEnabled = up; mkBusy = false
                 tvMk.text = getString(when {
                     mk == "off" -> R.string.mic_keep_off_d

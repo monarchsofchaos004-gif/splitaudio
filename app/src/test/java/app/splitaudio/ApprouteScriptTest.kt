@@ -110,6 +110,47 @@ class ApprouteScriptTest {
         assertTrue(logText, logText.contains("AppRoute 10101,10102 10200"))   // 先是音樂 App 的 uid，再是其他 App 的 uid
     }
 
+    @Test fun start_withNoUidPrintsStartFailAndDoesNotLaunch() {
+        fake("pm", "echo \"package:com.example.video uid:10200\"")   // 找不到任何音樂 App 的 uid
+        val out = sh("start")
+        assertTrue(out, out.contains("start_fail:no_uid"))
+        assertFalse(out, out.contains("started pid="))
+        assertFalse(File(tmp, "approute.log").exists() && File(tmp, "approute.log").readText().contains("fake router"))
+    }
+
+    @Test fun start_withNoOtherAppPrintsStartFail() {
+        fake("pm", "echo \"package:com.google.android.apps.youtube.music uid:10101\"")   // 只有音樂 App、沒有別的 App
+        assertTrue(sh("start").contains("start_fail:no_uid"))
+    }
+
+    @Test fun startmap_emptyMapPrintsStartFailButMusicLessMapIsFine() {
+        File(tmp, "approute.pkgmap").writeText("speaker:com.not.installed\n")
+        assertTrue(sh("startmap").contains("start_fail:no_uid"))
+        File(tmp, "approute.pkgmap").writeText("speaker:com.example.video\n")   // 自訂模式：音樂本來就可空，不得誤擋
+        assertTrue(sh("startmap").contains("started pid="))
+    }
+
+    @Test fun diag_frontThreeLinesRegStatMix_naWhenNoAnswer() {
+        fake("settings", "echo 1")
+        val out = sh("diag").lines()
+        assertEquals("reg=na", out[0]); assertEquals("stat=na", out[1]); assertTrue(out[2], out[2].startsWith("dyn_mix="))
+        assertTrue(out[3], out[3].startsWith("multi_audio_focus_enabled="))
+    }
+
+    @Test fun diag_countsTheRegisteredMixesInAospDumpFormat() {   // AOSP AudioPolicyMix::dump：標題行沒有編號，不算；一條規則一行「Audio Policy Mix <n> (」
+        fake("settings", "echo 1")
+        fake("dumpsys", "echo ' Audio Policy Mix:'; echo '  Audio Policy Mix 1 (0x1):'; echo '  - output: 0'; echo '  Audio Policy Mix 2 (0x2):'")
+        assertEquals("dyn_mix=2", sh("diag").lines()[2])
+    }
+
+    @Test fun diag_frontLinesCarryTheRouterAnswers() {
+        fake("settings", "echo 1")
+        fake("app_process", "case \"\$*\" in *'ask reg') echo 'fail:2:-1' ;; *'ask stat') echo 'focus_stack=unsupported anon_uid=1 dev=2,7 uids=3' ;; *) echo \"fake router \$*\" ;; esac")
+        val out = sh("diag").lines()
+        assertEquals("reg=fail:2:-1", out[0])
+        assertEquals("stat=focus_stack=unsupported anon_uid=1 dev=2,7 uids=3", out[1])
+    }
+
     private fun appopsCalls(): List<String> = File(tmp, "appops.calls").takeIf { it.exists() }?.readLines().orEmpty()
 
     @Test fun nofocus_startmapAppliesTheList_dropsRemovedOnes_stopRevertsAll() {

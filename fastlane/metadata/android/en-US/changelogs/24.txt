@@ -1,0 +1,1 @@
+Reels and music play together, and your music gets its volume back after a notification sound. The split stays on while music is paused (up to 2 hours), each Bluetooth device remembers its volume, and the app tells you the next step when nothing is split. New feature list with one-tap reports.

@@ -31,6 +31,107 @@ public class AppRoute {
     static boolean pausedForCall = false;   // music paused by us because another app entered a call / voice chat
     static int[] uids;
     static final java.util.HashSet<Integer> routed = new java.util.HashSet<>();
+    // Keep on pause (F-Droid build only). The app starts the router with env SPLITAUDIO_HOLD=1 when the user's
+    //   "keep splitting while paused" switch is on. Then the rule stays while an external output (Bluetooth / wired / USB) is a
+    //   target, even after the music has been paused for more than 15 s, so another app's video started during the pause does
+    //   not leak to the Bluetooth device. No env (the Play build, older apps) = the old 15 s behaviour.
+    //   The main flavor's approute.dex is deliberately left at the old build; only app/src/fdroid/assets carries this one.
+    static final long PLAY_GRACE_MS = 15000;              // rule kept this long after the last playback (both modes)
+    static final long IDLE_EXIT_MS = 600000;              // nothing played for 10 min -> exit (hold off, or no external target)
+    static final long HOLD_IDLE_EXIT_MS = 2 * 3600000L;   // with hold in effect: exit after 2 h without playback (not forever)
+    static final long REG_RETRY_MS = 30000;               // hold: a failed rule registration is retried after 30 s, same error logged once
+    // Registration back-off (all failure paths, both modes). AppRoute is a single app_process file that cannot read a settings file,
+    //   so these constants are its settings table: a failed registration is retried after 2, 4, 8 ... s, at most every 60 s.
+    static final long REG_BACKOFF_BASE_MS = 2000;
+    static final long REG_BACKOFF_MAX_MS = 60000;
+    static boolean hold = false;
+    static long regFailAt = 0;
+    static String regFailMsg = null;
+    // Back-off state: three fields, only read / written through the synchronized static methods below (the control port runs on other threads).
+    static int regFails = 0;           // failures in a row since the last success / reset
+    static long regNextAt = 0;         // not before this time (ms) is the next try; 0 = now
+    static String regLastCode = "";    // last error code ("-1" for registerAudioPolicy=-1)
+    static volatile boolean retryFlag = false;           // set by the control command "retry", consumed by the main loop (-> regKick)
+    static volatile boolean focusStackUnsupported = false;   // getFocusStack does not exist on this system (found once, never called again)
+    static volatile boolean anonUid = false;             // every active playback config says uid=-1 (the system hides who plays)
+    static volatile String appliedDev = "-";             // "<speaker id>,<bluetooth id>" of the registered policy, "-" = nothing applied
+    static volatile int appliedUids = 0;
+    static volatile int simpleBtId = -1;                  // simple mode: bluetooth id seen by main() (register(spk) only carries the speaker)
+    /** Pure: should the routing rule be on? Same for both modes; no latched state. */
+    static boolean wantRule(boolean hasTarget, boolean call, long sincePlayMs, boolean holdEff) {
+        return hasTarget && !call && (holdEff || sincePlayMs < PLAY_GRACE_MS);
+    }
+    /** Pure: is at least one of the online target kinds an external output (not the built-in speaker / earpiece)? */
+    static boolean hasExternal(java.util.Collection<String> kinds) {
+        if (kinds != null) for (String k : kinds) if ("bt".equals(k) || "wired".equals(k)) return true;
+        return false;
+    }
+    /** Pure: idle time after which the router exits. */
+    static long idleExitMs(boolean holdEff) { return holdEff ? HOLD_IDLE_EXIT_MS : IDLE_EXIT_MS; }
+    /** Pure: idle hold = hold in effect and nothing played for PLAY_GRACE_MS. Only then are back-off and log-once applied;
+     *  while playing (or without hold) a failed registration is retried every tick as before. */
+    static boolean idleHold(boolean holdEff, long sincePlayMs) { return holdEff && sincePlayMs >= PLAY_GRACE_MS; }
+    /** Pure: may a registration be tried now? Outside idle hold every tick tries (old behaviour). */
+    static boolean regDue(boolean idle, long now, long failAt) { return !idle || failAt == 0 || now - failAt >= REG_RETRY_MS; }
+    /** Pure: log this registration failure? Outside idle hold every failure is logged (old behaviour); in idle hold only a new message. */
+    static boolean regLogFail(boolean idle, String prev, String cur) { return !idle || prev == null || !prev.equals(cur); }
+    static void regFailed(long now, Throwable e, boolean idle) {
+        String m = String.valueOf(e);
+        if (regLogFail(idle, regFailMsg, m)) log("register fail " + m);
+        regFailAt = now; regFailMsg = m;
+        regNote(now, m);
+    }
+    /** Pure: wait before the next registration try after [fails] failures in a row: 2, 4, 8 ... s, capped at 60 s (0 failures = 0). */
+    static long regBackoffMs(int fails) {
+        if (fails <= 0) return 0;
+        long v = REG_BACKOFF_BASE_MS;
+        for (int i = 1; i < fails && v < REG_BACKOFF_MAX_MS; i++) v *= 2;
+        return Math.min(v, REG_BACKOFF_MAX_MS);
+    }
+    /** Pure: the number in "registerAudioPolicy=-1" (the system's answer); anything else = "x". */
+    static String regCodeOf(String msg) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("registerAudioPolicy=(-?\\d+)").matcher(msg == null ? "" : msg);
+        return m.find() ? m.group(1) : "x";
+    }
+    static synchronized void regNote(long now, String msg) { regFails++; regNextAt = now + regBackoffMs(regFails); regLastCode = regCodeOf(msg); }
+    /** Registration worked: all three back-off fields are cleared (the only place a user retry turns "reg" back to ok). */
+    static synchronized void regOk() { regFailAt = 0; regFailMsg = null; regFails = 0; regNextAt = 0; regLastCode = ""; }
+    /** regKey changed (devices / targets are different): the old refusal no longer applies, clear everything. main() and mapMain() share it. */
+    static void regReset() { regOk(); }
+    /** The user pressed retry: only the next try time goes to now; the failure count and the code stay (the next failure continues the sequence). */
+    static synchronized void regKick() { if (regFails > 0) { regNextAt = 0; regFailAt = 0; } }
+    /** May the next registration be tried now (back-off over)? */
+    static synchronized boolean regReady(long now) { return now >= regNextAt; }
+    /** The control answer to "reg": ok, or fail:<count>:<code>. */
+    static synchronized String regStatus() { return regFails == 0 ? "ok" : "fail:" + regFails + ":" + regLastCode; }
+    /** Pure: the registration key of Simple mode (speaker and Bluetooth device ids). */
+    static String regKeyOf(int spkId, int btId) { return "spk=" + spkId + ";bt=" + btId; }
+    /** Pure-ish: compare keys; when it changed the back-off is cleared (regReset). Returns whether it changed. */
+    static boolean regKeyApply(String prev, String cur) {
+        if (prev != null && prev.equals(cur)) return false;
+        regReset();
+        return true;
+    }
+    /** Pure: the single line the control command "stat" answers (no newline). */
+    static String statLine(boolean focusUnsupported, boolean anon, String dev, int uidCount) {
+        return "focus_stack=" + (focusUnsupported ? "unsupported" : "ok") + " anon_uid=" + (anon ? 1 : 0)
+            + " dev=" + (dev == null || dev.isEmpty() ? "-" : dev) + " uids=" + uidCount;
+    }
+    /** Pure: the uids of the started playbacks hide behind -1 (anonymous): at least one, all -1. */
+    static boolean allAnon(java.util.Collection<Integer> uids) {
+        if (uids == null || uids.isEmpty()) return false;
+        for (int u : uids) if (u != -1) return false;
+        return true;
+    }
+    /** Pure: does a started playback count as "music"? music==null: any. Anonymous uids (Simple mode only): any playing config counts. */
+    static boolean playingMatch(java.util.Collection<Integer> startedUids, java.util.Set<Integer> music, boolean simpleMode) {
+        if (startedUids == null || startedUids.isEmpty()) return false;
+        if (music == null) return true;
+        if (simpleMode && allAnon(startedUids)) return true;
+        for (int u : startedUids) if (music.contains(u)) return true;
+        return false;
+    }
+    static boolean holdFromEnv() { return "1".equals(System.getenv("SPLITAUDIO_HOLD")); }
 
     public static void main(String[] a) throws Exception {
         if (a.length > 0 && a[0].equals("multifocus")) { multiFocusCmd(a.length > 1 ? a[1] : "state"); return; }
@@ -50,15 +151,22 @@ public class AppRoute {
         uids = new int[a.length - 1];
         for (int i = 1; i < a.length; i++) uids[i - 1] = Integer.parseInt(a[i]);
         for (int u : uids) routed.add(u);
-        log("start music=" + music + " video=" + java.util.Arrays.toString(uids));
+        hold = holdFromEnv();
+        log("start music=" + music + " video=" + java.util.Arrays.toString(uids) + (hold ? " hold" : ""));
         startServers();
         long now = System.currentTimeMillis(), lastMusic = 0, lastBt = now, startAt = now;
+        String regKey = "";
         while (true) {
             now = System.currentTimeMillis();
-            AudioDeviceInfo spk = null; boolean bt = false;
+            if (retryFlag) { retryFlag = false; regKick(); }
+            AudioDeviceInfo spk = null; boolean bt = false; int btId = -1;
             for (AudioDeviceInfo d : outputs()) {
                 if (d.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) spk = d;
-                if (d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || d.getType() == 26 /* BLE_HEADSET */ || d.getType() == 27 /* BLE_SPEAKER */) bt = true;
+                if (d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || d.getType() == 26 /* BLE_HEADSET */ || d.getType() == 27 /* BLE_SPEAKER */) { bt = true; if (btId < 0) btId = d.getId(); }
+            }
+            if (bt && spk != null) {   // the speaker / Bluetooth device is another one than the registered rule's: rebuild it, forget the old refusal
+                String curKey = regKeyOf(spk.getId(), btId);
+                if (regKeyApply(regKey, curKey)) { if (policy != null) unregister(); regKey = curKey; }
             }
             if (bt) lastBt = now;
             boolean call = inCall();
@@ -70,13 +178,15 @@ public class AppRoute {
                 if (!musicPlaying(music)) { sh("cmd media_session dispatch play"); log("call/voice mode over -> music resumed"); }
             }
             if (musicPlaying(music) || pausedForCall || focusArmed) lastMusic = now;   // a long call must not end the helper
-            boolean want = bt && spk != null && now - lastMusic < 15000 && !call;   // drop the rule during calls
-            if (want && policy == null) { try { register(spk); log("music on bt -> rule on"); } catch (Throwable e) { log("register fail " + e); policy = null; } }
+            boolean holdEff = hold && bt;   // Simple mode's only target is Bluetooth, which is external
+            boolean want = wantRule(bt && spk != null, call, now - lastMusic, holdEff);   // drop the rule during calls
+            boolean idle = idleHold(holdEff, now - lastMusic);
+            if (want && policy == null && regDue(idle, now, regFailAt) && regReady(now)) { try { simpleBtId = btId; register(spk); regOk(); log("music on bt -> rule on"); } catch (Throwable e) { regFailed(now, e, idle); policy = null; } }
             if (policy != null) multiFocusOnce(music);
             if (!want && policy != null) { unregister(); log((!bt ? "bt off" : call ? "call/voice mode" : "music stopped") + " -> rule off"); }
-            if (now - lastBt > 120000 || now - Math.max(lastMusic, startAt) > 600000) {
+            if (now - lastBt > 120000 || now - Math.max(lastMusic, startAt) > idleExitMs(holdEff)) {
                 if (policy != null) unregister();
-                log(now - lastBt > 120000 ? "bt gone 2min -> exit" : "no music 10min -> exit");
+                log(now - lastBt > 120000 ? "bt gone 2min -> exit" : holdEff ? "no music 2h (hold) -> exit" : "no music 10min -> exit");
                 System.exit(0);
             }
             focusWait(music, 2000);
@@ -209,13 +319,16 @@ public class AppRoute {
     static void mapMain(String path) throws Exception {
         Looper.prepareMainLooper();
         mapMode = true;
+        hold = holdFromEnv();
+        if (hold) log("map hold");
         java.io.File f = new java.io.File(path);
-        long mtime = -1; String regKey = "";
+        long mtime = -1; String regKey = "", seenKey = "";
         startServers();
         long now = System.currentTimeMillis(), lastPlay = 0, startAt = now;
         while (true) {
             now = System.currentTimeMillis();
-            if (f.lastModified() != mtime) { mtime = f.lastModified(); readMap(f); if (policy != null) unregister(); regKey = ""; }
+            if (retryFlag) { retryFlag = false; regKick(); }
+            if (f.lastModified() != mtime) { mtime = f.lastModified(); readMap(f); if (policy != null) unregister(); regKey = ""; regReset(); }
             java.util.HashSet<Integer> all = uidSet(TARGETS), onBt = uidSet("bt");
             java.util.HashMap<String, AudioDeviceInfo> dev = new java.util.HashMap<>();
             for (AudioDeviceInfo d : outputs()) { String t = target(d.getType()); if (t != null && !dev.containsKey(t)) dev.put(t, d); }
@@ -233,21 +346,27 @@ public class AppRoute {
             if (musicPlaying(null) || pausedForCall || focusArmed) lastPlay = now;
             StringBuilder key = new StringBuilder();
             java.util.LinkedHashMap<AudioDeviceInfo, int[]> targets = new java.util.LinkedHashMap<>();
+            java.util.ArrayList<String> kinds = new java.util.ArrayList<>();
             for (String t : TARGETS) if (dev.containsKey(t) && map.containsKey(t)) {
                 key.append(t).append('=').append(dev.get(t).getId()).append(';');
                 targets.put(dev.get(t), map.get(t));
+                kinds.add(t);
             }
-            boolean want = !targets.isEmpty() && now - lastPlay < 15000 && !call;
-            if (want && (policy == null || !key.toString().equals(regKey))) {
+            String ks = key.toString();
+            if (regKeyApply(seenKey, ks)) seenKey = ks;   // targets / device ids changed: the old refusal no longer applies
+            boolean holdEff = hold && hasExternal(kinds);   // recomputed every tick: only the speaker left / external gone -> old 15 s
+            boolean want = wantRule(!targets.isEmpty(), call, now - lastPlay, holdEff);
+            boolean idle = idleHold(holdEff, now - lastPlay);
+            if (want && (policy == null || !key.toString().equals(regKey)) && regDue(idle, now, regFailAt) && regReady(now)) {
                 if (policy != null) unregister();
-                try { registerAll(targets); regKey = key.toString(); log("rule on " + regKey); }
-                catch (Throwable e) { log("register fail " + e); policy = null; regKey = ""; }
+                try { registerAll(targets); regKey = key.toString(); regOk(); log("rule on " + regKey); }
+                catch (Throwable e) { regFailed(now, e, idle); policy = null; regKey = ""; }
             }
             if (policy != null) multiFocusOnce(all);
             if (!want && policy != null) { unregister(); regKey = ""; log((call ? "call/voice mode" : targets.isEmpty() ? "no target device" : "nothing playing") + " -> rule off"); }
-            if (now - Math.max(lastPlay, startAt) > 600000) {
+            if (now - Math.max(lastPlay, startAt) > idleExitMs(holdEff)) {
                 if (policy != null) unregister();
-                log("nothing played 10min -> exit");
+                log(holdEff ? "nothing played 2h (hold) -> exit" : "nothing played 10min -> exit");
                 System.exit(0);
             }
             focusWait(all, 2000);
@@ -309,8 +428,102 @@ public class AppRoute {
     static void micKeepPlaying(java.util.Set<Integer> music, String holder) throws InterruptedException {
         Thread.sleep(MIC_KEEP_WAIT_MS);
         if (inCall()) log(holder + " took transient focus in call/voice mode -> left to the call rule");
-        else if (!musicPlaying(music)) { sh("cmd media_session dispatch play"); log(holder + " took transient focus -> music kept playing"); }
+        else if (!musicPlaying(music)) log(holder + " took transient focus -> " + (pressPlay(music, holderUid) ? "music kept playing" : "music has no media session, not resumed"));
         else log(holder + " took transient focus -> music still playing");
+    }
+
+    // Which app gets "play" (0.5.12): "cmd media_session dispatch play" goes to the media session Android ranks first, and that is the
+    //   app that made sound last. When a video app (Instagram) took the focus the key went to the video: the video restarted and the
+    //   music stayed paused. So the key is handed to the music app's own session.
+    static final int BY_KEY = -1, NOBODY = -2;
+    /** Index of the session to press play on; BY_KEY = let Android choose (no session of the music app and none of the holder that could
+     *  get it instead); NOBODY = the key would only reach the holder. sessionUids is in Android's order, last used first. */
+    static int playTarget(java.util.List<Integer> sessionUids, java.util.Set<Integer> music, int holder) {
+        for (int i = 0; i < sessionUids.size(); i++) if (music != null && music.contains(sessionUids.get(i))) return i;
+        return sessionUids.contains(holder) ? NOBODY : BY_KEY;
+    }
+    static Object service(String iface, String name) throws Exception {
+        return Class.forName(iface + "$Stub").getMethod("asInterface", android.os.IBinder.class)
+            .invoke(null, Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, name));
+    }
+    /** false = play was not pressed, because only the holder would have got it */
+    static boolean pressPlay(java.util.Set<Integer> music, int holder) {
+        try {
+            Object sm = service("android.media.session.ISessionManager", "media_session");
+            java.util.List<?> tokens = (java.util.List<?>) sm.getClass().getMethod("getSessions", android.content.ComponentName.class, int.class).invoke(sm, null, -1 /* all users */);
+            java.util.ArrayList<Integer> owners = new java.util.ArrayList<>();
+            for (Object t : tokens) owners.add((Integer) t.getClass().getMethod("getUid").invoke(t));
+            int i = playTarget(owners, music, holder);
+            if (i == NOBODY) return false;
+            if (i >= 0) {
+                Object c = tokens.get(i).getClass().getMethod("getBinder").invoke(tokens.get(i));
+                java.lang.reflect.Method send = c.getClass().getMethod("sendMediaButton", String.class, android.view.KeyEvent.class);
+                long t = android.os.SystemClock.uptimeMillis();
+                for (int action = 0; action < 2; action++)   // down, up
+                    send.invoke(c, "com.android.shell", new android.view.KeyEvent(t, t, action, android.view.KeyEvent.KEYCODE_MEDIA_PLAY, 0));
+                return true;
+            }
+        } catch (Throwable e) { if (!playErrLogged) { playErrLogged = true; log("play on the music app err " + e + " -> media key"); } }
+        sh("cmd media_session dispatch play");
+        return true;
+    }
+    static boolean playErrLogged = false, duckErrLogged = false;
+
+    // Music left quiet (0.5.12): a short sound (notification, system UI) lowers the music. With multi audio focus on, Android does not
+    //   raise it again when the sound ends; it does so only when the music app asks for the focus again (pause + play by hand). So once
+    //   no transient holder is left, the same request is made for the music app through the call Android has for its own tests. The app
+    //   is already in the multi-focus list, so nothing is added and nobody loses the focus; the music does not stop.
+    //   Right after a holder is gone, and every DUCK_CHECK_MS for sounds too short to be seen here.
+    static final long DUCK_CHECK_MS = 30000;
+    static long duckCheckAt = 0;
+    static boolean duckCheckDue(boolean holderJustGone, long sinceLast) { return holderJustGone || sinceLast >= DUCK_CHECK_MS; }
+    /** Uids in the "ducked players" part of dumpsys audio: the "uid:N piids: ..." lines right after that title */
+    static java.util.Set<Integer> duckedUids(Iterable<String> dump) {
+        java.util.Set<Integer> out = new java.util.TreeSet<>();
+        boolean in = false;
+        for (String line : dump) {
+            String s = line.trim();
+            if (s.startsWith("ducked players")) { in = true; continue; }
+            if (!in) continue;
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("^uid: ?(\\d{1,9})\\b.*").matcher(s);
+            if (m.matches()) out.add(Integer.parseInt(m.group(1)));
+            else in = false;
+        }
+        return out;
+    }
+    static void releaseDuck(java.util.Set<Integer> music) {
+        if (duckErrLogged || !multiFocusOn()) return;   // with it off Android raises the music by itself
+        try {
+            java.util.ArrayList<String> dump = new java.util.ArrayList<>();
+            Process p = Runtime.getRuntime().exec(new String[]{"sh", "-c", "dumpsys audio | grep -A 20 'ducked players'"});
+            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream()));
+            for (String s; (s = r.readLine()) != null; ) dump.add(s);
+            p.waitFor();
+            for (int uid : duckedUids(dump)) if (music.contains(uid)) { askFocusFor(uid); log("music was left quiet -> volume back"); }
+        } catch (Throwable e) { duckErrLogged = true; log("volume back err " + e); }
+    }
+    static void askFocusFor(int uid) throws Exception {
+        Object as = service("android.media.IAudioService", "audio");
+        android.media.AudioAttributes aa = new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).build();
+        String client = "splitaudio-unduck", pkg = "com.android.shell";
+        java.lang.reflect.Method req = null, drop = null;
+        for (java.lang.reflect.Method m : as.getClass().getMethods()) {
+            if (m.getName().equals("requestAudioFocusForTest")) req = m;
+            if (m.getName().equals("abandonAudioFocusForTest")) drop = m;
+        }
+        if (req == null || drop == null) throw new NoSuchMethodException("requestAudioFocusForTest");
+        // ints: gain, (flags,) uid, sdk; strings: client, package
+        int ints = 0, i = 0, s = 0;
+        for (Class<?> c : req.getParameterTypes()) if (c == int.class) ints++;
+        int[] iv = ints == 4 ? new int[]{1, 8 /* AUDIOFOCUS_FLAG_TEST: use the uid given here */, uid, 34} : new int[]{1, uid, 34};
+        Object[] v = new Object[req.getParameterCount()];
+        for (int k = 0; k < v.length; k++) {
+            Class<?> c = req.getParameterTypes()[k];
+            v[k] = c == int.class ? (Object) iv[i++] : c == String.class ? (s++ == 0 ? client : pkg)
+                : c == android.media.AudioAttributes.class ? aa : c == android.os.IBinder.class ? new android.os.Binder() : null;
+        }
+        try { Object r = req.invoke(as, v); if (!Integer.valueOf(1).equals(r)) throw new IllegalStateException("refused " + r); }
+        finally { drop.invoke(as, null, client, aa, pkg); }   // in case the app was not in the list: leave nothing behind
     }
 
     static void focusWait(java.util.Set<Integer> music, long ms) throws InterruptedException {
@@ -330,7 +543,11 @@ public class AppRoute {
                 if (holderSeen && !holderReal && playedBefore) log(heldBy + " held the focus without using audio -> left alone");
                 if (focusArmed) {
                     focusArmed = false; Thread.sleep(1000);
-                    if (!musicPlaying(music)) { sh("cmd media_session dispatch play"); log("transient focus over -> music resumed"); }
+                    if (!musicPlaying(music)) log("transient focus over -> " + (pressPlay(music, holderUid) ? "music resumed" : "music has no media session, not resumed"));
+                }
+                if (playedBefore || holderSeen) {
+                    long t = System.currentTimeMillis();
+                    if (duckCheckDue(holderSeen, t - duckCheckAt)) { duckCheckAt = t; releaseDuck(music); }
                 }
                 playedBefore = !music.isEmpty() && musicPlaying(music);
             }
@@ -344,14 +561,23 @@ public class AppRoute {
         try {
             Object as = Class.forName("android.media.IAudioService$Stub").getMethod("asInterface", android.os.IBinder.class)
                 .invoke(null, Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, "audio"));
-            java.util.List<?> l = (java.util.List<?>) as.getClass().getMethod("getFocusStack").invoke(as);
+            java.util.List<?> l = focusStack(as);
+            if (l == null) return null;   // this system has no getFocusStack: degraded, nothing to look at
             for (Object f : l) {
                 int g = (Integer) f.getClass().getMethod("getGainRequest").invoke(f);
                 int uid = (Integer) f.getClass().getMethod("getClientUid").invoke(f);
                 if (g >= 2 && g <= 4 && !music.contains(uid)) { holderUid = uid; return (String) f.getClass().getMethod("getPackageName").invoke(f); }
             }
-        } catch (Throwable e) { if (!focusErrLogged) { focusErrLogged = true; log("focus stack err " + e); } }
+        } catch (Throwable e) { focusErrLogged = true; }   // not logged: a "focus stack err" line used to end the router log and became the "last start" text
         return null;
+    }
+
+    /** The focus stack, or null when this system has no getFocusStack (found once on the first NoSuchMethodException, then never called again;
+     *  "focus_stack=unsupported" comes out of the control command "stat", not out of a log line). */
+    static java.util.List<?> focusStack(Object as) throws Exception {
+        if (focusStackUnsupported) return null;
+        try { return (java.util.List<?>) as.getClass().getMethod("getFocusStack").invoke(as); }
+        catch (NoSuchMethodException e) { focusStackUnsupported = true; return null; }
     }
 
     // Is a music app playing right now? (with MODIFY_AUDIO_ROUTING we can see the uid of every player)
@@ -360,11 +586,14 @@ public class AppRoute {
             Object as = Class.forName("android.media.IAudioService$Stub").getMethod("asInterface", android.os.IBinder.class)
                 .invoke(null, Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, "audio"));
             java.util.List<?> l = (java.util.List<?>) as.getClass().getMethod("getActivePlaybackConfigurations").invoke(as);
+            java.util.ArrayList<Integer> started = new java.util.ArrayList<>();
             for (Object c : l) {
                 int uid = (Integer) c.getClass().getMethod("getClientUid").invoke(c);
                 int st = (Integer) c.getClass().getMethod("getPlayerState").invoke(c);
-                if (st == 2 /* STARTED */ && (music == null || music.contains(uid))) return true;
+                if (st == 2 /* STARTED */) started.add(uid);
             }
+            if (allAnon(started)) anonUid = true;   // the system hides the uids: Simple mode then counts any playing config as music
+            return playingMatch(started, music, !mapMode);
         } catch (Throwable e) { log("musicPlaying err " + e); }
         return false;
     }
@@ -693,6 +922,9 @@ public class AppRoute {
         String[] p = line.split(" ");
         if (p[0].equals("state")) return policy != null ? "on" : "off";
         if (p[0].equals("mode")) return mapMode ? "map" : "legacy";
+        if (p[0].equals("reg")) return regStatus();                  // ok | fail:<count>:<code>
+        if (p[0].equals("retry")) { retryFlag = true; return "ok"; }  // only a flag: the main loop turns it into regKick()
+        if (p[0].equals("stat")) return statLine(focusStackUnsupported, anonUid, appliedDev, appliedUids);
         if (!p[0].equals("vol") || p.length < 3 || !(p[1].equals("up") || p[1].equals("down"))) return "err";
         if (policy == null) return "pass";
         boolean self = p[2].equals("@speaker");   // 0.5.9: the app's own screen is in front -> the keys change the speaker volume
@@ -776,12 +1008,18 @@ public class AppRoute {
         }
         if (mixes == 0) throw new RuntimeException("no mixes");
         log("mixes=" + mixes + " uids=" + total);
+        String sid = "-", bid = "-";
+        for (AudioDeviceInfo d : targets.keySet()) {
+            if (d.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) sid = String.valueOf(d.getId());
+            else if (d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || d.getType() == 26 || d.getType() == 27) bid = String.valueOf(d.getId());
+        }
         Object p = pb.getMethod("build").invoke(pbi);
         Method reg = AudioManager.class.getDeclaredMethod("registerAudioPolicyStatic", Class.forName("android.media.audiopolicy.AudioPolicy"));
         reg.setAccessible(true);
         int r = (Integer) reg.invoke(null, p);
         if (r != 0) throw new RuntimeException("registerAudioPolicy=" + r);
-        policy = p;
+        if (bid.equals("-") && simpleBtId >= 0) bid = String.valueOf(simpleBtId);
+        policy = p; appliedDev = sid + "," + bid; appliedUids = total;
     }
 
     static void unregister() {
@@ -789,7 +1027,7 @@ public class AppRoute {
             Method un = AudioManager.class.getDeclaredMethod("unregisterAudioPolicyAsyncStatic", Class.forName("android.media.audiopolicy.AudioPolicy"));
             un.setAccessible(true); un.invoke(null, policy);
         } catch (Throwable e) { log("unregister fail " + e); }
-        policy = null;
+        policy = null; appliedDev = "-"; appliedUids = 0;
     }
 
     // 0.5.7 "diag": a read-only snapshot for the one-tap report, so a "something pauses my music" report can be understood without
@@ -803,7 +1041,8 @@ public class AppRoute {
             try { System.out.println("audio mode=" + as.getClass().getMethod("getMode").invoke(as)); }
             catch (Throwable e) { System.out.println("audio mode=? " + e.getClass().getSimpleName()); }
             try {
-                java.util.List<?> l = (java.util.List<?>) as.getClass().getMethod("getFocusStack").invoke(as);
+                java.util.List<?> l = focusStack(as);
+                if (l == null) throw new NoSuchMethodException("getFocusStack");
                 System.out.println("focus stack=" + l.size());
                 int n = 0;
                 for (Object f : l) {

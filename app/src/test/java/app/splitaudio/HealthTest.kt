@@ -24,10 +24,19 @@ class HealthTest {
     @Test fun failureClassification() {
         assertTrue(Health.isFailure("start rc=1 boom", false)); assertTrue(Health.isFailure("start rc=0 started pid=5", false)); assertTrue(Health.isFailure("map_fail:1 x", false))
         assertTrue(Health.isFailure("deploy_fail:-2 no_backend", false))
+        assertFalse(Health.isFailure(Route.OTHER, false))   // 另一版在分流、本版讓路：不算失敗
         assertFalse(Health.isFailure("already", false)); assertFalse(Health.isFailure("no_apps", false)); assertFalse(Health.isFailure("", false))
         // 0.5.4 (#12): the router answers = it is only waiting for the music app -> never a failure, whatever the start text says
         assertFalse(Health.isFailure("start rc=0 11-03 10:31:01 control port 127.0.0.1:47821, owner uid 11302", true))
         assertFalse(Health.isFailure("start rc=1 boom", true))
+    }
+
+    @Test fun skippedStartIsNotARouterFailure() {
+        assertFalse(Health.isFailure(Route.SKIP_NO_BACKEND, false))   // 無後端：引導設定，不是路由故障（不引去回報）
+        assertFalse(Health.isFailure(Route.SKIP_NO_UID, false))
+        assertFalse(Health.isFailure("start_skip:whatever", false))
+        assertFalse(Health.isFailure(Route.BUSY, false))
+        assertTrue(Health.isFailure("deploy_fail:asset approute.dex", false))
     }
 
     @Test fun notifyNeedsThreeInARowAndRateLimit() {

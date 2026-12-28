@@ -145,4 +145,27 @@
     <string name="sym_volkeys">Volume keys change the wrong sound</string>
     <string name="sym_pauses">Music pauses or stops by itself</string>
     <string name="sym_other">Something else</string>
+    <string name="dv_title">Remember volume per Bluetooth device</string>
+    <string name="dv_desc">Each Bluetooth speaker or headphone gets back the volume you last set on it.</string>
+    <string name="dv_count">%1$d device(s) remembered</string>
+    <string name="dv_clear">Clear</string>
+    <string name="s_other">Another SplitAudio on this phone handles the split. Open the app to switch.</string>
+    <string name="btn_takeover">Use this version instead</string>
+    <string name="live_other">Another SplitAudio handles the split</string>
+    <string name="live_other_play">The Play version handles the split</string>
+    <string name="live_other_free">The free version handles the split</string>
+    <string name="st_other_hint">This version is standing by and will not interfere. Tap the button below to switch to it.</string>
+    <string name="st_this_ver">Running: %1$s</string>
+    <string name="ver_play">Play version</string>
+    <string name="ver_free">free version</string>
+    <string name="live_other_pro">The Pro version handles the split</string>
+    <string name="ver_pro">Pro version</string>
+    <string name="hint_shz_running">Shizuku is not running. Open the Shizuku app and start it, then come back.</string>
+    <string name="hint_shz_grant">Shizuku is running. Tap Grant so SplitAudio may use it.</string>
+    <string name="hint_backend_off">The connection to the helper is down. Reconnect it (open Shizuku / wireless debugging), then tap Start.</string>
+    <string name="hint_no_apps">No app to split was found on this phone. Install your music app (or pick apps in Custom mode), then tap Start.</string>
+    <string name="hint_sys_refused">Android refused the split rule. SplitAudio keeps retrying by itself; tap Start to retry right now.</string>
+    <string name="hint_no_bt">No Bluetooth speaker or headphones connected. Connect one and the split starts by itself.</string>
+    <string name="btn_open_shizuku">Open Shizuku</string>
+    <string name="shz_not_installed">Shizuku is not installed. Install it first (see the project page).</string>
 </resources>

@@ -305,6 +305,29 @@ public class RouteLogicTest {
         assertFalse(AppRoute.isVoiceSource(1999));   // HOTWORD
     }
 
+    @Test public void playTarget_theMusicAppNotTheVideoThatTookTheFocus() {
+        java.util.Set<Integer> music = new java.util.HashSet<>(java.util.Arrays.asList(10088));
+        assertEquals(1, AppRoute.playTarget(java.util.Arrays.asList(10087, 10088), music, 10087));   // Android ranks the video first
+        assertEquals(0, AppRoute.playTarget(java.util.Arrays.asList(10088, 10087), music, 10087));
+        assertEquals(AppRoute.NOBODY, AppRoute.playTarget(java.util.Arrays.asList(10087), music, 10087));   // only the video would get it
+        assertEquals(AppRoute.BY_KEY, AppRoute.playTarget(java.util.Arrays.asList(10090), music, 10087));
+        assertEquals(AppRoute.BY_KEY, AppRoute.playTarget(new java.util.ArrayList<Integer>(), music, 10087));
+        assertEquals(AppRoute.BY_KEY, AppRoute.playTarget(java.util.Arrays.asList(10090), null, -1));
+    }
+
+    @Test public void duckedUids_onlyTheLinesUnderTheTitle() {
+        assertEquals(new java.util.TreeSet<>(java.util.Arrays.asList(10088, 10090)), AppRoute.duckedUids(java.util.Arrays.asList(
+            "  uid:10001 piids: 5", "  ducked players piids:", "\t uid:10088 piids: 27430511", "\t uid:10090 piids: 7 8", "", "  uid:10002 piids: 9")));
+        assertTrue(AppRoute.duckedUids(java.util.Arrays.asList("  ducked players piids:", "", "  muted player piids:", " uid:10003 piids: 1")).isEmpty());
+        assertTrue(AppRoute.duckedUids(new java.util.ArrayList<String>()).isEmpty());
+    }
+
+    @Test public void duckCheckDue_atOnceAfterAHolderElseEvery30s() {
+        assertTrue(AppRoute.duckCheckDue(true, 0));
+        assertFalse(AppRoute.duckCheckDue(false, 29999));
+        assertTrue(AppRoute.duckCheckDue(false, 30000));
+    }
+
     @Test public void micAction_truthTable() {
         // (newHolder, playedBefore, keepOn) -> 0 = nothing, 1 = only arm (press play once the holder is gone), 2 = press play at once and arm
         assertEquals(0, AppRoute.micAction(false, false, false));

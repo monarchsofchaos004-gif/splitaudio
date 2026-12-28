@@ -57,6 +57,9 @@ case "$1" in
     # Every app uid except the music apps (including work-profile / second-space uids); system uids (<10000) untouched.
     # User-installed apps (-3) first, so they are always inside the routing limit.
     U=$( { pm list packages -3 -U; pm list packages -U; } | sed 's/.*uid://' | tr ',' '\n' | awk -v m="$M" 'BEGIN{n=split(m,a,",");for(i=1;i<=n;i++)x[a[i]]=1} ($1%100000)>=10000 && !($1 in x) && !($1 in seen){seen[$1]=1;print}' | tr '\n' ' ')
+    # No uid to route (no music app found, or no other app): starting would only leave an idle router. Exit 3 (0 = ok, 1 = empty map, 2 = ask failed);
+    #   the app turns this output into "start_skip:no_uid" (Route.SKIP_NO_UID).
+    { [ -z "$M" ] || [ -z "$(echo $U)" ]; } && { echo "start_fail:no_uid"; exit 3; }
     settoken
     CLASSPATH=$D/approute.dex setsid nohup app_process /system/bin AppRoute "$M" $U >> $LOG 2>&1 < /dev/null &
     sleep 2; echo "started pid=$(pid)"; tail -2 $LOG ;;
@@ -72,7 +75,7 @@ case "$1" in
       [ -n "$L" ] && echo "$t:$L" >> $D/approute.map.new
     done < $D/approute.pkgmap
     chmod 644 $D/approute.map.new; mv -f $D/approute.map.new $D/approute.map
-    [ -s $D/approute.map ] || { echo "empty map"; exit 1; }
+    [ -s $D/approute.map ] || { echo "start_fail:no_uid"; exit 3; }   # not one listed app has a uid (a music-less map is fine: only a map with nothing in it stops here)
     nofocus_apply
     settoken
     CLASSPATH=$D/approute.dex setsid nohup app_process /system/bin AppRoute map $D/approute.map >> $LOG 2>&1 < /dev/null &
@@ -99,6 +102,14 @@ case "$1" in
   # 0.5.7: what the one-tap report attaches about audio focus (read-only): the multi-audio-focus setting, the mic switch, the router,
   #   "AppRoute diag" (audio mode, focus stack, who is playing) and the last lines of the router's own log.
   diag)
+    # Front 3 lines (fixed, so the report's head keeps them): reg= and stat= come from the router's control port (same "ask" path as state);
+    #   an old router or none running = na. The third is the system's dynamic mix count
+    #   (AOSP AudioPolicyMix::dump prints one "Audio Policy Mix <n> (...):" line per registered mix).
+    R=$(CLASSPATH=$D/approute.dex app_process /system/bin AppRoute ask reg 2>/dev/null | tail -n 1)
+    case "$R" in ok|fail:*) echo "reg=$R" ;; *) echo "reg=na" ;; esac
+    S=$(CLASSPATH=$D/approute.dex app_process /system/bin AppRoute ask stat 2>/dev/null | tail -n 1)
+    case "$S" in focus_stack=*) echo "stat=$S" ;; *) echo "stat=na" ;; esac
+    echo "dyn_mix=$(dumpsys media.audio_policy 2>/dev/null | grep -c 'Audio Policy Mix [0-9]')"
     echo "multi_audio_focus_enabled=$(settings get system multi_audio_focus_enabled 2>/dev/null)"
     [ -e $D/approute.nomickeep ] && echo "mickeep=off" || echo "mickeep=on"
     P=$(pid); echo "router pid=${P:-none}"

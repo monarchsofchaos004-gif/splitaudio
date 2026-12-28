@@ -21,6 +21,23 @@ object Route {
     private const val HOST = "127.0.0.1"
     /** 路由程式對沒過關的連線（token 不對或 uid 不是本 App）的回答（例：重裝 App 後 token／uid 都變了舊路由還在跑，或同時裝了另一個 SplitAudio 版本） */
     const val DENIED = "denied"
+    /** [start]／[deploy] 的結果：另一個 SplitAudio（同機的另一版，或重裝前的舊路由）正在分流，本版不動它。
+     *  兩版共用 [D] 底下同一套檔案和同一個指令口；兩版的 dex 不一樣時，誰部署誰就會把對方的路由停掉，兩邊的監看服務會一直互停。
+     *  所以看到 [DENIED] 就讓路；沒有路由在跑時也看 approute.owner（分流歸誰），歸另一版而且它還裝著就不搶。
+     *  只有用戶在主畫面按「改用這一版」（[takeover]）才接手。 */
+    const val OTHER = "other_running"
+    const val TAKEOVER_FAIL = "takeover_fail"
+    /** [start] 的結果：環境還沒就緒（A 類），不部署、不重試，畫面給一句白話。字面值是 `start_skip:<原因>`，診斷與 issue 搜得到。 */
+    const val SKIP_NO_BACKEND = "start_skip:no_backend"
+    /** approute.sh 印 `start_fail:no_uid`（只出現在腳本輸出）→ 這裡轉存成 [SKIP_NO_UID]，進 [lastStart] 與 issue 的是後者；[Hint] 也比對這一個。 */
+    const val SKIP_NO_UID = "start_skip:no_uid"
+    const val SCRIPT_NO_UID = "start_fail:no_uid"
+    /** 另一個 [start] 還在跑（防連點）：不是失敗 */
+    const val BUSY = "busy"
+    /** 診斷頭尾保留：頭 [DIAG_HEAD] 行（reg=／stat=／混音計數都在前段）加尾段，合計不超過 [Report.ROUTER_LINES] */
+    const val DIAG_HEAD = 30
+    private val starting = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val OWNER_PKG = Regex("^app\\.splitaudio(\\.[a-z0-9]+)*$")
     private const val D = "/data/local/tmp"
     @Volatile var lastStart = "none"
         set(v) { field = v; AppLog.add("route: $v") }
@@ -99,6 +116,38 @@ object Route {
      *  或別的字（例如 0.4 以前沒有 token 的舊路由把 auth 那行當指令回 "err"）都不算——後兩種要重新部署／起新的。 */
     fun isAlive(reply: String?) = reply == "on" || reply == "off"
 
+    /** 有路由在跑但不是本 App 起的（另一版，或重裝前的舊路由）？要在背景執行緒叫。 */
+    fun foreign(ctx: Context): Boolean = query(ctx, "state").error == DENIED
+
+    /** 純字串（可單元測試）：一次問兩件事——approute.owner 第一行（"套件名 版別"，最後啟動成功／用戶選定的那一版寫的）和那個套件還裝著嗎（裝著多印一行 "#inst"）。
+     *  檔案內容只當成帶引號的參數交給 pm，不會被當指令執行。 */
+    fun otherCmd(): String =
+        "o=\$(head -n 1 $D/approute.owner 2>/dev/null); echo \"\$o\"; p=\${o%% *}; [ -n \"\$p\" ] && pm path \"\$p\" >/dev/null 2>&1 && echo '#inst'"
+
+    /** 純邏輯（可單元測試）：[otherCmd] 的輸出 → 分流現在歸哪個「另一版」：它的版別（"play"／"fdroid"／"pro"；沒寫或認不得回 "other"）；
+     *  歸自己、沒有檔、不是 SplitAudio 的套件名、或那一版已經移除回 null。
+     *  [needInstalled]＝false：路由正在跑而且不認我們（[DENIED]）時只是要知道它是誰，不用管裝不裝著。 */
+    fun otherOf(out: String, myPkg: String, needInstalled: Boolean = true): String? {
+        val lines = out.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val first = lines.firstOrNull { !it.startsWith("#") } ?: return null
+        val parts = first.split(' ').filter { it.isNotEmpty() }
+        val p = parts[0]
+        if (p == myPkg || !OWNER_PKG.matches(p)) return null
+        if (needInstalled && "#inst" !in lines) return null
+        return parts.getOrNull(1)?.takeIf { it == "play" || it == "fdroid" || it == "pro" } ?: "other"
+    }
+
+    /** 分流現在歸另一版嗎（[otherOf]）。後端不能用／出錯回 null（＝照沒有另一版處理，不擋本版）。Blocking：背景執行緒叫。 */
+    fun chosenOther(ctx: Context, needInstalled: Boolean = true): String? = try {
+        val r = Backends.run(otherCmd(), 8)
+        if (r.first < 0) null else otherOf(r.second, ctx.packageName, needInstalled)
+    } catch (_: Throwable) { null }
+
+    private fun claim(ctx: Context) { Backends.writeFile("$D/approute.owner", (ctx.packageName + " " + Dist.flavor + "\n").toByteArray()) }   // 寫不進去不影響分流
+
+    /** 純邏輯：[start]／[deploy] 的結果是「另一版在跑、本版讓路」 */
+    fun isOther(result: String?) = result == OTHER
+
     /** 純邏輯：對 "state" 的回答不是 on／off 時，要寫進「上次啟動」的原因；正常（路由在跑）回空字串 */
     fun controlProblem(a: Answer): String = when {
         isAlive(a.reply) -> ""
@@ -126,6 +175,9 @@ object Route {
     /** 純邏輯：手機上記的指紋跟這版 App 的一樣＝不用重新部署 */
     fun sameVersion(remote: String?, local: String): Boolean = remote != null && remote.trim() == local
 
+    /** 純邏輯：approute.sh 的輸出是「查無 UID」（[SCRIPT_NO_UID]）嗎 */
+    fun noUidOf(out: String): Boolean = out.lines().any { it.trim() == SCRIPT_NO_UID }
+
     /** 純邏輯：approute.sh start／startmap 的輸出有帶 pid（路由程式起來了）嗎 */
     fun hasPid(out: String): Boolean = Regex("(started|already) pid=\\d+").containsMatchIn(out)
 
@@ -147,12 +199,17 @@ object Route {
      *  0.5.4：寫完先 sha256sum 讀回來對，對了才記 .ver（曾有一支手機 .ver 是新的、dex／sh 卻是舊的：路由一直答 err，卻因 .ver 對得上永遠不重部署）。
      *  內容有變＝App 更新了：寫完新檔把還在跑的舊路由停掉（舊版的指令口／規則跟新版不同，新版問不到它），之後由監看服務照新檔重起。 */
     @Synchronized fun deploy(ctx: Context, force: Boolean = false): String? {
-        val files = listOf("approute.dex", "approute.sh").map { n -> n to ctx.assets.open(n).use { it.readBytes() } }
+        // 另一版的路由正在跑＝不改寫共用檔、不停它（[OTHER]）；檔案內容一樣時下面本來就不會寫，照舊回 null。
+        // [start] 接手時是先把對方停掉、確認指令口空了才進來，所以這裡不用另外放行。
+        val files = ArrayList<Pair<String, ByteArray>>()
+        for (n in listOf("approute.dex", "approute.sh"))
+            try { files.add(n to ctx.assets.open(n).use { it.readBytes() }) } catch (e: Throwable) { return "deploy_fail:asset $n" }
         val ver = fingerprint(files)
         if (!force) {
             val have = Backends.run("[ -s $D/approute.dex ] && [ -s $D/approute.sh ] && cat $D/approute.ver", 10)
             if (have.first == 0 && sameVersion(have.second, ver)) return null
         }
+        if (foreign(ctx)) return OTHER
         for ((n, data) in files) {
             val a = Backends.writeFile("$D/$n", data)
             if (a.first != 0) return "deploy_fail:${a.first} ${a.second.take(60)}"
@@ -165,16 +222,38 @@ object Route {
         return null
     }
 
-    /** 部署＋啟動（要在背景執行緒叫）。已在跑就不動。 */
-    @Synchronized fun start(ctx: Context): String {
+    /** 部署＋啟動（要在背景執行緒叫）。已在跑就不動。
+     *  開頭先擋：沒有可用後端＝[SKIP_NO_BACKEND]（不進 [deploy]）；另一個 start 還在跑＝[BUSY]（防連點）；最外層接 Throwable，背景執行緒不閃退。
+     *  本身從不送 retry：用戶按鈕在 [already] 時才經 [userRetry] 送。 */
+    fun start(ctx: Context, takeover: Boolean = false): String {
+        if (Backends.current() == null) return SKIP_NO_BACKEND.also { lastStart = it }
+        if (!starting.compareAndSet(false, true)) return BUSY
+        try {
+            return startLocked(ctx, takeover)
+        } catch (e: Throwable) {
+            return "start_fail:${e.javaClass.simpleName}".also { lastStart = it }
+        } finally { starting.set(false) }
+    }
+
+    /** 用戶在主畫面按「開始」而路由已在跑（[start] 回 already）：請路由程式立刻重試註冊（只把下次重試時間歸零，失敗狀態留到註冊成功才清）。
+     *  唯一呼叫點是 MainActivity 的按鈕；背景路徑（開機、重連、監看服務）不呼叫，退避照原節奏走。要在背景執行緒叫。 */
+    fun userRetry(ctx: Context): Boolean = try { ask(ctx, "retry") == "ok" } catch (_: Throwable) { false }
+
+    @Synchronized private fun startLocked(ctx: Context, takeover: Boolean): String {
         val st = query(ctx, "state")
         if (isAlive(st.reply)) return "already".also { lastStart = it }
+        if (st.error == DENIED) {
+            if (!takeover) return OTHER.also { lastStart = it }
+            Backends.run(sh(ctx, "stop"), 15)   // stop 對任何 uid 起的路由都有效
+            var gone = false
+            for (i in 0 until 10) { if (query(ctx, "state").error != DENIED) { gone = true; break }; Thread.sleep(300) }
+            if (!gone) return TAKEOVER_FAIL.also { lastStart = it }
+        } else if (!takeover && st.reply == null && chosenOther(ctx) != null) return OTHER.also { lastStart = it }   // 沒有路由在跑，但分流歸另一版（它還裝著）：不搶
+        if (takeover) claim(ctx)
         // st.reply 是別的字（0.4 以前沒有 token 的舊路由把 auth 那行當指令回 err；或手機上的 dex／sh 跟 .ver 對不起來）：
         // 0.5.4 起不信 .ver，整套重寫、把它停掉（deploy 收尾的 stop），再起新的。
         val stale = st.reply != null
         deploy(ctx, force = stale)?.let { return it.also { lastStart = it } }
-        // st.error == DENIED：有路由在跑但它是別的 token／uid 起的（重裝前的舊路由，或同時裝了另一個 SplitAudio 版本）。不去殺它——兩個版本互殺會一直重啟、聲音一直閃；
-        // 舊路由藍牙斷 2 分／音樂停 10 分會自己結束，或按「停止分流」（stop 對任何 uid 起的都有效）。下面 approute.sh start 會回 already，結果文字會註明 denied。
         val custom = Outputs.custom(ctx)
         if (custom) {
             if (!Outputs.hasAny(ctx)) return "no_apps".also { lastStart = it }
@@ -186,27 +265,44 @@ object Route {
             val w = Backends.writeFile("$D/approute.music", Music.text(Music.set(ctx)).toByteArray())
             if (w.first != 0) return "music_fail:${w.first} ${w.second.take(60)}".also { lastStart = it }
         }
-        val r = Backends.run(sh(ctx, if (custom) "startmap" else "start"), 45)
+        val r = Backends.run(holdEnv(ctx) + sh(ctx, if (custom) "startmap" else "start"), 45)
+        if (noUidOf(r.second)) return SKIP_NO_UID.also { lastStart = it }   // 腳本的 start_fail:no_uid → 環境未就緒（A 類）：不當成路由故障
         var res = "start rc=${r.first} " + r.second.trim().lines().lastOrNull().orEmpty().take(80)
+        if (hasPid(r.second)) claim(ctx)   // 給另一版看「分流現在歸誰」
         if (hasPid(r.second)) res += controlProblem(query(ctx, "state"))   // 路由程式起來了卻問不到它＝指令口有問題，把原因帶進結果（主畫面「上次啟動」會顯示）
         return res.also { lastStart = it }
     }
 
+    /** 只有 F-Droid 版：「暫停後保持分流」開關（功能清單頁，偏好檔 features／鍵 hold_on_pause，沒設＝開）。
+     *  經環境變數 SPLITAUDIO_HOLD 交給路由程式（approute.sh 不用改，start／startmap 起的路由會繼承）；Play 版一律空字串＝原行為。 */
+    fun holdEnv(ctx: Context): String =
+        if (Dist.flavor == "fdroid") holdPrefix(ctx.getSharedPreferences("features", Context.MODE_PRIVATE).getBoolean("hold_on_pause", true)) else ""
+
+    /** 純字串（可單元測試） */
+    fun holdPrefix(on: Boolean): String = "SPLITAUDIO_HOLD=" + (if (on) "1" else "0") + " "
+
     /** 換模式／改了 App 輸出／改了音樂 App（背景執行緒叫）：停掉正在跑的路由，監看服務照新設定、有聲音時再起。 */
-    fun apply(ctx: Context) { stop(ctx); MonitorService.ensure(ctx) }
+    fun apply(ctx: Context) { if (!foreign(ctx)) stop(ctx); MonitorService.ensure(ctx) }   // 另一版在分流時不停它（設定存好了，本版接手後才生效）
+
+    /** 主畫面「改用這一版」（背景執行緒叫）：把另一版的路由停掉、換成本版的檔案再啟動。另一版看到本版在跑會讓路（[OTHER]）。 */
+    fun takeover(ctx: Context): String = start(ctx, takeover = true)
 
     fun stop(ctx: Context): String = Backends.run(sh(ctx, "stop"), 15).second.trim()
 
     /** 0.5.7: the router's read-only audio-focus snapshot for the one-tap report ("approute.sh diag": the multi-audio-focus setting, the
      *  mic switch, the focus stack, who is playing, the router's last log lines). Blocking (Shizuku): background threads only. */
     fun diag(ctx: Context): List<String> = try {
-        if (!ShizukuBackend.alive() || !ShizukuBackend.granted()) listOf("(Shizuku is not running)")
-        else diagLines(Backends.run(sh(ctx, "diag"), 8).second)
+        if (Backends.current() == null) listOf("(no backend)")
+        else diagLines(Backends.run(sh(ctx, "diag"), 20).second)
     } catch (_: Throwable) { listOf("(not available)") }
 
-    /** Pure: the diag output -> at most [Report.ROUTER_LINES] non-blank lines, each at most 160 characters */
-    fun diagLines(out: String): List<String> =
-        out.split('\n').map { it.trimEnd().take(160) }.filter { it.isNotBlank() }.take(Report.ROUTER_LINES).ifEmpty { listOf("(no answer)") }
+    /** Pure: the diag output -> at most [Report.ROUTER_LINES] non-blank lines, each at most 160 characters. Over the quota: the first
+     *  [DIAG_HEAD] lines (reg= / stat= / mix count are at the front) plus the tail (the router log's last lines), so the tail is not squeezed out. */
+    fun diagLines(out: String): List<String> {
+        val all = out.split('\n').map { it.trimEnd().take(160) }.filter { it.isNotBlank() }
+        val r = if (all.size <= Report.ROUTER_LINES) all else all.take(DIAG_HEAD) + all.takeLast(Report.ROUTER_LINES - DIAG_HEAD)
+        return r.ifEmpty { listOf("(no answer)") }
+    }
 
     /** 「開影片不打斷音樂」（Android 內建 multi audio focus）：這個系統設定 App 讀不到，經 [Backends] 讀。
      *  回 "on"／"off"／"off_user"（用戶按過關＝分流不會自動打開）／null（讀不到） */

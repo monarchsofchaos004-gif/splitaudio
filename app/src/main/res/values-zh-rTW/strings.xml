@@ -145,4 +145,27 @@
     <string name="sym_volkeys">音量鍵調到不對的聲音</string>
     <string name="sym_pauses">音樂自己暫停或停掉</string>
     <string name="sym_other">其他</string>
+    <string name="dv_title">每台藍牙裝置記住音量</string>
+    <string name="dv_desc">每個藍牙喇叭或耳機會恢復你上次在它上面調的音量。</string>
+    <string name="dv_count">已記住 %1$d 台裝置</string>
+    <string name="dv_clear">清除</string>
+    <string name="s_other">分流由手機上另一個 SplitAudio 負責，要換請開 App 切換</string>
+    <string name="btn_takeover">改用這一版</string>
+    <string name="live_other">由另一個 SplitAudio 負責分流</string>
+    <string name="live_other_play">由 Play 版負責分流</string>
+    <string name="live_other_free">由免費版負責分流</string>
+    <string name="st_other_hint">這一版待命中，不會去干擾。要換成這一版請按下面的按鈕。</string>
+    <string name="st_this_ver">目前由%1$s分流</string>
+    <string name="ver_play">Play 版</string>
+    <string name="ver_free">免費版</string>
+    <string name="live_other_pro">由 Pro 版負責分流</string>
+    <string name="ver_pro">Pro 版</string>
+    <string name="hint_shz_running">Shizuku 還沒啟動。請打開 Shizuku App 把它啟動，再回來。</string>
+    <string name="hint_shz_grant">Shizuku 已啟動。按「授權」讓 SplitAudio 使用它。</string>
+    <string name="hint_backend_off">和小幫手的連線斷了。請重新連上（打開 Shizuku／無線偵錯），再按開始。</string>
+    <string name="hint_no_apps">這支手機上找不到要分流的 App。請先安裝你的音樂 App（或在自訂模式選 App），再按開始。</string>
+    <string name="hint_sys_refused">系統拒絕了分流設定。SplitAudio 會自己持續重試；想立刻再試請按開始。</string>
+    <string name="hint_no_bt">沒有連著藍牙喇叭或耳機。連上後分流會自動開始。</string>
+    <string name="btn_open_shizuku">開啟 Shizuku</string>
+    <string name="shz_not_installed">還沒安裝 Shizuku。請先安裝（見專案頁面說明）。</string>
 </resources>

@@ -17,7 +17,11 @@ class PairService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Pairing.st = Pairing.St.WAITING; Pairing.host = null; Pairing.port = -1
-        startForeground(Pairing.NOTIF_ID, Pairing.buildNotif(this), Dist.fgsType)
+        try { startForeground(Pairing.NOTIF_ID, Pairing.buildNotif(this), Dist.fgsType) }
+        catch (e: Throwable) {   // Android 12+ may refuse a foreground start from the background: show the failure, leave without starting mdns
+            Pairing.failReason = e.javaClass.simpleName; Pairing.set(Pairing.St.FAIL)
+            stopSelf(startId); return START_NOT_STICKY
+        }
         Pairing.set(Pairing.St.WAITING)
         try { mdns?.stop() } catch (_: Throwable) {}
         mdns = Pairing.mdns(this).also { it.start() }

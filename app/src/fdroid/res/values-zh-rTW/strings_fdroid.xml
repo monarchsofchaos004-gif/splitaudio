@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_open">功能清單與回報</string>
+    <string name="ft_title">功能清單</string>
+    <string name="ft_intro">這是免費版的全部功能。試過之後點「能用」或「異常」，會送一則很小的回報給專案，幫助修正。簡單模式：勾選的音樂 App 走藍牙，其他 App 走手機喇叭。自訂模式：沒加入分流清單（輸出留在「預設」）的 App 不處理，跟著系統走。標星號的兩項是免費版主打，其餘功能照常可用。目前只在 Xiaomi 15 實機測過，其他機型請逐項回報。</string>
+    <string name="ft_privacy">會送：你點的功能與「能用／異常」、App 版本、手機品牌型號、系統版本（含 ROM 版本號），以及本 App 的狀態（分流是否在跑、規則開關、模式、目標 App 數、暫停後保持分流開關、通話／音訊模式）。不含音訊內容、聯絡人、帳號、藍牙裝置名稱、其他 App 名稱。</string>
+    <string name="ft_flagship">免費版主打</string>
+    <string name="ft_hold_switch">暫停後保持分流</string>
+    <string name="ft_hold_switch_d">切換後會重新啟動分流（會有一下子無聲）。</string>
+    <string name="ft_works">能用</string>
+    <string name="ft_problem">異常</string>
+    <string name="ft_sent">已送達，謝謝！</string>
+    <string name="ft_queued">已儲存在手機，尚未送出。下次開啟此頁時會再試著送出（最多保留 3 天）。</string>
+    <string name="ft_throttled">回報太頻繁，這次沒有送出，請稍後再試。</string>
+    <string name="ft_failed">未送出，也未儲存。</string>
+
+    <string name="ft_route_simple">簡單模式</string>
+    <string name="ft_route_simple_d">音樂 App → 藍牙，其他 App → 手機喇叭。</string>
+    <string name="ft_route_custom">自訂模式</string>
+    <string name="ft_route_custom_d">每個 App 自己選輸出。</string>
+    <string name="ft_hold_pause">暫停後保持分流</string>
+    <string name="ft_hold_pause_d">音樂暫停時分流維持原樣（接著外接裝置時，最長 2 小時），其他 App 不會跳到藍牙。</string>
+    <string name="ft_app_volume">每個 App 的音量</string>
+    <string name="ft_app_volume_d">給單一 App 自己的音量，或讓它靜音。</string>
+    <string name="ft_dev_volume">輸出裝置音量</string>
+    <string name="ft_dev_volume_d">手機喇叭與藍牙的音量分開調。</string>
+    <string name="ft_vol_key">音量鍵</string>
+    <string name="ft_vol_key_d">音量鍵控制手機喇叭（無障礙服務）。</string>
+    <string name="ft_mic_keep">按麥克風不暫停音樂</string>
+    <string name="ft_mic_keep_d">語音輸入或語音助理不會讓音樂停很久。</string>
+    <string name="ft_multi_focus">開影片不打斷音樂</string>
+    <string name="ft_multi_focus_d">讓兩個 App 可以同時出聲。</string>
+    <string name="ft_feat_report">功能清單與逐功能回報</string>
+    <string name="ft_feat_report_d">就是這一頁：一鍵告訴專案哪個功能能用、哪個有問題。</string>
+    <string name="ft_loop">所有回報會彙總成公開的相容統計（只有回報數、機型數與能用比例，不含個別回報）；有新統計時會在這裡顯示。</string>
+    <string name="ft_health">%1$d 則回報，%2$d 種機型，%3$d%% 能用</string>
+</resources>

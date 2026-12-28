@@ -135,6 +135,27 @@ class RouteTest {
         assertEquals(160, Route.diagLines("y".repeat(500))[0].length)
     }
 
+    @Test fun scriptNoUidOutputBecomesTheSkipString() {
+        // 腳本印 start_fail:no_uid，Route 轉存成 start_skip:no_uid（字面值寫死：常數被改會紅）
+        assertTrue(Route.noUidOf("start_fail:no_uid\n"))
+        assertTrue(Route.noUidOf("12:00 something\nstart_fail:no_uid"))
+        assertFalse(Route.noUidOf("started pid=5"))
+        assertFalse(Route.noUidOf("start_skip:no_uid"))
+        assertEquals("start_skip:no_uid", Route.SKIP_NO_UID)
+        assertEquals("start_skip:no_backend", Route.SKIP_NO_BACKEND)
+    }
+
+    @Test fun diagLines_overQuotaKeepsFrontThreeAndTail() {
+        val front = listOf("reg=fail:2:-1", "stat=focus_stack=unsupported anon_uid=1 dev=2,7 uids=31", "dyn_mix=1")
+        val raw = front + (1..200).map { "log$it" }
+        val out = Route.diagLines(raw.joinToString("\n"))
+        assertEquals(Report.ROUTER_LINES, out.size)
+        assertEquals(front, out.take(3))                 // 前段 3 行不被擠掉
+        assertEquals("log200", out.last())               // 尾段（router log 最後幾行）也在
+        assertEquals(Route.DIAG_HEAD - 1, out.indexOf("log${Route.DIAG_HEAD - 3}"))   // 頭 30 行到此為止
+        assertEquals(52, Report.ROUTER_LINES)
+    }
+
     @Test fun verifyOk_everyFileMustMatch() {
         val h = Route.sha256("abc".toByteArray()); val g = Route.sha256("def".toByteArray())
         val exp = mapOf("approute.dex" to h, "approute.sh" to g)
@@ -144,5 +165,24 @@ class RouteTest {
         assertFalse(Route.verifyOk("$h  /data/local/tmp/approute.dex\n$h  /data/local/tmp/approute.sh\n", exp))  // 雜湊不對
         assertFalse(Route.verifyOk("sha256sum: /data/local/tmp/approute.dex: No such file or directory", exp))
         assertFalse(Route.verifyOk("", exp)); assertFalse(Route.verifyOk("$h  approute.dex", emptyMap()))
+    }
+
+    @Test fun otherVersionOwnership() {
+        val free = "app.splitaudio"; val play = "app.splitaudio.play"
+        // 歸另一版而且它還裝著 → 讓路，回它的版別
+        assertEquals("play", Route.otherOf("$play play\n#inst\n", free))
+        assertEquals("fdroid", Route.otherOf("$free fdroid\n#inst", play))
+        assertEquals("pro", Route.otherOf("$free pro\n#inst", "app.splitaudio.free"))
+        assertEquals("other", Route.otherOf("$play\n#inst", free)); assertEquals("other", Route.otherOf("$play weird\n#inst", free))
+        // 歸自己、沒有檔、不是 SplitAudio 的套件名 → 不讓
+        assertNull(Route.otherOf("$free fdroid\n#inst\n", free))
+        assertNull(Route.otherOf("\n#inst\n", free)); assertNull(Route.otherOf("", free)); assertNull(Route.otherOf("\n", free))
+        assertNull(Route.otherOf("com.evil play\n#inst", free)); assertNull(Route.otherOf("app.splitaudio;rm play\n#inst", free))
+        // 另一版已經移除 → 不讓（本版照常啟動）；只問「正在跑的是誰」時不看裝不裝著
+        assertNull(Route.otherOf("$play play\n", free))
+        assertEquals("play", Route.otherOf("$play play\n", free, needInstalled = false))
+        // 指令：檔案內容只當帶引號的參數交給 pm
+        assertTrue(Route.otherCmd().contains("pm path \"\$p\"")); assertTrue(Route.otherCmd().contains("approute.owner"))
+        assertTrue(Route.isOther(Route.OTHER)); assertFalse(Route.isOther("already")); assertFalse(Route.isOther(null))
     }
 }

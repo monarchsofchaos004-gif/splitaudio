@@ -62,6 +62,7 @@ Samsung-only). SplitAudio keeps **the music app on Bluetooth and sends every oth
   It only works while "videos don't pause the music" (multi audio focus) is on — with multi audio focus a music app asking for the sound again does not take it away from the mic,
   so both can run at once; during calls / voice chats the music is still paused as before. **Side effect: the phone's microphone can pick up the music playing from the speaker.**
   Switch it off with the "mic doesn't pause the music" switch on the main screen (off = the music is resumed after the mic is done, as before).
+- **Volume per Bluetooth device**: each Bluetooth speaker or headphone gets back the volume you last set on it when it connects (on by default; switch and "clear" on the main screen).
 - **故障安全**：路由小程式一旦結束，規則跟著消失＝全部回到藍牙，不會變成沒聲音。
   **Fail-safe**: if the helper process dies, its rule dies with it — audio falls back to Bluetooth, never to silence.
 

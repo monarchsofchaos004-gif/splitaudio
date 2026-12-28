@@ -15,7 +15,10 @@ object Report {
     private val DROPDOWN = setOf(WORKS, PARTLY, BROKEN, UNTESTED)
     const val MAX_URL = 8000
     const val LOG_LINES = 20
-    const val ROUTER_LINES = 45
+    // Router diag lines kept in a report (head 30 + tail, see Route.diagLines). Searchable strings for the issue triage (cls.py):
+    //   start_skip:  (no_backend / no_uid; `start_fail:no_uid` appears only in the script output, lastStart and the issue carry `start_skip:no_uid`)
+    //   reg=fail  (the system refused registerAudioPolicy, with count and code)   focus_stack=unsupported   anon_uid=1   deploy_fail:asset
+    const val ROUTER_LINES = 52
 
     /** What the diagnostics contain. No account, contact or Bluetooth device name is ever collected. */
     class DiagInfo(
